@@ -1,12 +1,10 @@
 import os
-import asyncio
-from google import genai
-from google.genai import types
+from groq import Groq
 from dotenv import load_dotenv
 
 load_dotenv()
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 SYSTEM_PROMPT = (
     "You are 'Tax Sahayak', an intelligent financial assistant. "
@@ -16,7 +14,7 @@ SYSTEM_PROMPT = (
     "Be polite and professional. Use simple language."
 )
 
-# Fallback responses when quota is exhausted
+# Fallback responses when API is unavailable
 FALLBACK_RESPONSES = {
     "emi": "EMI = (P × R × (1+R)^N) / ((1+R)^N - 1). Use the EMI Calculator on the right to compute it instantly!",
     "tax": "Your income tax depends on your slab. Use the Tax Calculator on the right — enter your income and tax rate to get your liability!",
@@ -34,48 +32,46 @@ def get_fallback(message: str) -> str:
         if key in lower:
             return response
     return (
-        "⚠️ AI quota limit reached for now. "
+        "⚠️ AI service is temporarily unavailable. "
         "Meanwhile: For EMI queries, use the calculator on the right. "
-        "For tax queries, visit incometax.gov.in or consult a CA. "
-        "Try again in a few minutes!"
+        "For tax queries, visit incometax.gov.in or consult a CA."
     )
 
-# Initialize Gemini client
+# Initialize Groq client
 client = None
-if GEMINI_API_KEY and "your_gemini_api_key" not in GEMINI_API_KEY:
-    client = genai.Client(api_key=GEMINI_API_KEY)
+if GROQ_API_KEY and "your_groq_api_key" not in GROQ_API_KEY:
+    client = Groq(api_key=GROQ_API_KEY)
 
-# Try multiple models in order of free-tier availability
+# Groq models to try (all free tier)
 MODELS_TO_TRY = [
-    "gemini-2.0-flash-lite",   # Higher free-tier quota
-    "gemini-1.5-flash-8b",     # Largest free-tier limits
-    "gemini-2.0-flash",        # Standard model
+    "llama-3.3-70b-versatile",
+    "llama3-8b-8192",
+    "mixtral-8x7b-32768",
 ]
 
 async def generate_response(message: str) -> str:
     if not client:
-        return "AI not configured. Please set GEMINI_API_KEY in your backend .env file."
+        return "AI not configured. Please set GROQ_API_KEY in your backend .env file."
 
     for model_name in MODELS_TO_TRY:
         try:
-            response = client.models.generate_content(
+            chat_completion = client.chat.completions.create(
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": message},
+                ],
                 model=model_name,
-                contents=message,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    max_output_tokens=400,
-                    temperature=0.7,
-                ),
+                max_tokens=400,
+                temperature=0.7,
             )
-            return response.text
+            return chat_completion.choices[0].message.content
+
         except Exception as e:
             error_str = str(e)
-            if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+            if "429" in error_str or "rate_limit" in error_str.lower():
                 # Try next model
-                await asyncio.sleep(1)
                 continue
-            elif "404" in error_str or "NOT_FOUND" in error_str:
-                # Model not available, try next
+            elif "model" in error_str.lower() and "not found" in error_str.lower():
                 continue
             else:
                 return f"Error: {error_str}"
